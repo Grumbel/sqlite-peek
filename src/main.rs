@@ -1,0 +1,370 @@
+use clap::Parser;
+use colored::*;
+use rusqlite::{Connection, Result, ValueRef};
+use std::path::PathBuf;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "sqlite-peek",
+    author,
+    version,
+    about = "Quick SQLite overview CLI tool",
+    long_about = None
+)]
+struct Args {
+    /// Path to the .sqlite / .db file
+    #[arg(required = true)]
+    db_path: PathBuf,
+
+    /// Optional target table to view in full
+    #[arg()]
+    table_name: Option<String>,
+
+    /// Max sample rows per table in overview mode
+    #[arg(short, long, default_value_t = 3)]
+    rows: usize,
+
+    /// Max column width for data cells before truncating with '…' in overview mode
+    #[arg(short, long, default_value_t = 20)]
+    max_col_width: usize,
+
+    /// Disable colored output
+    #[arg(long, default_value_t = false)]
+    no_color: bool,
+}
+
+struct ColumnInfo {
+    cid: i64,
+    name: String,
+    data_type: String,
+    notnull: bool,
+    pk: bool,
+}
+
+struct ForeignKeyInfo {
+    from: String,
+    to_table: String,
+    to_col: String,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+
+    if args.no_color {
+        colored::control::set_override(false);
+    }
+
+    let conn = Connection::open(&args.db_path)?;
+
+    if let Some(target_table) = &args.table_name {
+        render_single_table(&conn, target_table)?;
+    } else {
+        render_database_overview(&conn, &args)?;
+    }
+
+    Ok(())
+}
+
+fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
+    println!(
+        "\n{} {}\n",
+        "Database:".bold(),
+        args.db_path.display().to_string().cyan()
+    );
+
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master 
+         WHERE type='table' AND name NOT LIKE 'sqlite_%' 
+         ORDER BY name ASC;",
+    )?;
+
+    let tables: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if tables.is_empty() {
+        println!("{}", "No user tables found in database.".yellow());
+        return Ok(());
+    }
+
+    // --- Tables Overview ---
+    println!("{}", "Tables".bold());
+    println!("{}", "─".repeat(40).dimmed());
+
+    let mut table_counts: Vec<(&String, usize)> = Vec::new();
+    let mut max_name_len = 0;
+
+    for table in &tables {
+        let count_query = format!("SELECT COUNT(*) FROM \"{}\"", table);
+        let count: usize = conn.query_row(&count_query, [], |r| r.get(0)).unwrap_or(0);
+        table_counts.push((table, count));
+        max_name_len = max_name_len.max(unicode_width(table));
+    }
+
+    for (table, count) in &table_counts {
+        let formatted_count = format_number(*count);
+        println!(
+            "{:<width$}  {}",
+            table.bold().blue(),
+            formatted_count.yellow(),
+            width = max_name_len
+        );
+    }
+    println!();
+
+    // --- Schemas & Sample Previews ---
+    for table in &tables {
+        println!("{}", table.bold().underline());
+
+        let columns = fetch_columns(conn, table)?;
+        let fks = fetch_foreign_keys(conn, table)?;
+
+        print_schema_details(&columns, &fks);
+        println!();
+
+        if args.rows > 0 && !columns.is_empty() {
+            let sample_query = format!("SELECT * FROM \"{}\" LIMIT {}", table, args.rows);
+            render_data_table(conn, table, &columns, &sample_query, Some(args.max_col_width))?;
+
+            let total_rows = table_counts
+                .iter()
+                .find(|(t, _)| *t == table)
+                .map_or(0, |(_, c)| *c);
+            if total_rows > args.rows {
+                println!("  {}", "…".dimmed());
+            }
+        }
+        println!();
+    }
+
+    Ok(())
+}
+
+fn render_single_table(conn: &Connection, table_name: &str) -> Result<()> {
+    // Verify table existence
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1);",
+            [table_name],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if !exists {
+        eprintln!(
+            "{}",
+            format!("Error: Table '{}' does not exist in database.", table_name).red()
+        );
+        std::process::exit(1);
+    }
+
+    let count_query = format!("SELECT COUNT(*) FROM \"{}\"", table_name);
+    let total_rows: usize = conn.query_row(&count_query, [], |r| r.get(0)).unwrap_or(0);
+
+    println!(
+        "\n{} {}  {}",
+        "Table:".bold(),
+        table_name.bold().blue().underline(),
+        format_number(total_rows).yellow()
+    );
+
+    let columns = fetch_columns(conn, table_name)?;
+    let fks = fetch_foreign_keys(conn, table_name)?;
+
+    println!("\n{}", "Schema".bold());
+    println!("{}", "─".repeat(40).dimmed());
+    print_schema_details(&columns, &fks);
+
+    println!("\n{}", "Data".bold());
+    println!("{}", "─".repeat(40).dimmed());
+
+    let full_query = format!("SELECT * FROM \"{}\"", table_name);
+    // Passing max_col_width = None prints full un-truncated cell contents
+    render_data_table(conn, table_name, &columns, &full_query, None)?;
+
+    println!();
+    Ok(())
+}
+
+fn print_schema_details(columns: &[ColumnInfo], fks: &[ForeignKeyInfo]) {
+    let max_col_name_len = columns
+        .iter()
+        .map(|c| unicode_width(&c.name))
+        .max()
+        .unwrap_or(10);
+
+    let max_type_len = columns
+        .iter()
+        .map(|c| unicode_width(&c.data_type))
+        .max()
+        .unwrap_or(10);
+
+    for col in columns {
+        let mut meta = String::new();
+
+        if col.pk {
+            meta.push_str(&format!("  {}", "PK".bright_red().bold()));
+        }
+
+        if let Some(fk) = fks.iter().find(|k| k.from == col.name) {
+            meta.push_str(&format!(
+                "  {}",
+                format!("→ {}.{}", fk.to_table, fk.to_col).bright_black()
+            ));
+        } else if col.notnull && !col.pk {
+            meta.push_str(&format!("  {}", "NOT NULL".dimmed()));
+        }
+
+        println!(
+            "  {:<col_w$}  {:<type_w$}{}",
+            col.name.green(),
+            col.data_type.to_uppercase().cyan(),
+            meta,
+            col_w = max_col_name_len,
+            type_w = max_type_len
+        );
+    }
+}
+
+fn render_data_table(
+    conn: &Connection,
+    table: &str,
+    columns: &[ColumnInfo],
+    query: &str,
+    max_col_width: Option<usize>,
+) -> Result<()> {
+    let mut stmt = conn.prepare(query)?;
+
+    let raw_rows: Vec<Vec<String>> = stmt
+        .query_map([], |row| {
+            let mut vec = Vec::new();
+            for i in 0..columns.len() {
+                let val_ref = row.get_ref(i)?;
+                vec.push(format_sqlite_val(val_ref));
+            }
+            Ok(vec)
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    if raw_rows.is_empty() {
+        println!("  {}", "(No records found)".italic().dimmed());
+        return Ok(());
+    }
+
+    let mut widths: Vec<usize> = columns.iter().map(|c| unicode_width(&c.name)).collect();
+
+    for row in &raw_rows {
+        for (i, cell) in row.iter().enumerate() {
+            let cell_str = match max_col_width {
+                Some(max_w) => truncate_str(cell, max_w),
+                None => cell.clone(),
+            };
+            widths[i] = widths[i].max(unicode_width(&cell_str));
+        }
+    }
+
+    // Header
+    let mut header_str = String::from("  ");
+    for (i, col) in columns.iter().enumerate() {
+        header_str.push_str(&format!("{:<w$}  ", col.name.bold(), w = widths[i]));
+    }
+    println!("{}", header_str);
+
+    // Divider
+    let total_width: usize = widths.iter().sum::<usize>() + (widths.len() * 2);
+    println!("  {}", "─".repeat(total_width).dimmed());
+
+    // Rows
+    for row in &raw_rows {
+        let mut row_str = String::from("  ");
+        for (i, cell) in row.iter().enumerate() {
+            let formatted_cell = match max_col_width {
+                Some(max_w) => truncate_str(cell, max_w),
+                None => cell.clone(),
+            };
+            row_str.push_str(&format!("{:<w$}  ", formatted_cell, w = widths[i]));
+        }
+        println!("{}", row_str);
+    }
+
+    Ok(())
+}
+
+fn fetch_columns(conn: &Connection, table: &str) -> Result<Vec<ColumnInfo>> {
+    let schema_query = format!("PRAGMA table_info(\"{}\")", table);
+    let mut schema_stmt = conn.prepare(&schema_query)?;
+    schema_stmt
+        .query_map([], |row| {
+            Ok(ColumnInfo {
+                cid: row.get(0)?,
+                name: row.get(1)?,
+                data_type: row.get(2)?,
+                notnull: row.get(3)?,
+                pk: row.get(5)?,
+            })
+        })?
+        .collect()
+}
+
+fn fetch_foreign_keys(conn: &Connection, table: &str) -> Result<Vec<ForeignKeyInfo>> {
+    let fk_query = format!("PRAGMA foreign_key_list(\"{}\")", table);
+    let mut fk_stmt = conn.prepare(&fk_query)?;
+    let fks = fk_stmt
+        .query_map([], |row| {
+            Ok(ForeignKeyInfo {
+                from: row.get(3)?,
+                to_table: row.get(2)?,
+                to_col: row.get(4)?,
+            })
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(fks)
+}
+
+fn format_sqlite_val(val: ValueRef) -> String {
+    match val {
+        ValueRef::Null => "NULL".dimmed().to_string(),
+        ValueRef::Integer(i) => i.to_string(),
+        ValueRef::Real(r) => format!("{:.2}", r),
+        ValueRef::Text(t) => String::from_utf8_lossy(t).to_string(),
+        ValueRef::Blob(b) => format!("<BLOB {}B>", b.len()),
+    }
+}
+
+fn truncate_str(s: &str, max_len: usize) -> String {
+    if unicode_width(s) <= max_len {
+        return s.to_string();
+    }
+    let mut current_width = 0;
+    let mut result = String::new();
+    for ch in s.chars() {
+        let ch_w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+        if current_width + ch_w >= max_len {
+            result.push('…');
+            break;
+        }
+        result.push(ch);
+        current_width += ch_w;
+    }
+    result
+}
+
+fn unicode_width(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}
+
+fn format_number(n: usize) -> String {
+    let s = n.to_string();
+    let mut result = String::new();
+    let len = s.len();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            result.push(',');
+        }
+        result.push(ch);
+    }
+    format!("{} rows", result)
+}
