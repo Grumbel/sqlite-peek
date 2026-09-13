@@ -38,7 +38,8 @@ cargo build --release
 ```bash
 nix run . -- foo.db
 nix build
-nix develop   # cargo, rustc, clippy, sqlite CLI, …
+nix develop          # cargo, rustc, clippy, reuse, sqlite CLI, …
+nix flake check      # package+tests, reuse lint, clippy -D warnings, cargo fmt --check
 ```
 
 ## License

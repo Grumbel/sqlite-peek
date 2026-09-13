@@ -1,7 +1,7 @@
 # TODO / Handoff
 
 ## Tip
-- Bundle: `sqlite-peek-006-gplv3-reuse.bundle` (see artifacts)
+- Bundle: `sqlite-peek-007-flake-checks.bundle` (see artifacts)
 - Full stack from upstream `3eeb2a3` through this tip
 
 ## Done
@@ -11,14 +11,15 @@
 ### 004 — dep upgrade (rusqlite 0.40, colored 3, …) + packaging
 ### 005 — views and indexes
 ### 006 — GPLv3+ and REUSE
-- `LICENSES/GPL-3.0-or-later.txt` (official GNU text)
-- SPDX headers on `src/main.rs` and `flake.nix`
-- `REUSE.toml` annotations for lockfiles, README, TODO, Cargo.toml, .gitignore
-- `Cargo.toml`: `license = "GPL-3.0-or-later"`, authors, repository
-- Flake `meta.license = licenses.gpl3Plus`
-- README license section
+### 007 — flake checks
+- `checks.package` — default package (includes `cargo test` via buildRustPackage)
+- `checks.reuse` — `reuse lint` (pkgs.reuse)
+- `checks.clippy` — `cargo clippy --all-targets -- --deny warnings`
+- `checks.fmt` — `cargo fmt --all -- --check`
+- `reuse` added to `devShells.default`
+- README documents `nix flake check`
+- Shared `commonRustArgs` for package + clippy
 
 ## Open / optional
-- Nix flake build verification (no nix in agent env).
+- Confirm `nix flake check` on a machine with Nix (not available in this agent env).
 - Optional: page very large single-relation dumps; omit `sqlite_autoindex_*` if noisy.
-- Optional: run `reuse lint` when the tool is available.

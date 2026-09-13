@@ -134,10 +134,7 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     let views = list_master_names(conn, "view")?;
 
     if tables.is_empty() && views.is_empty() {
-        println!(
-            "{}",
-            "No user tables or views found in database.".yellow()
-        );
+        println!("{}", "No user tables or views found in database.".yellow());
         return Ok(());
     }
 
@@ -186,12 +183,7 @@ fn print_name_counts(conn: &Connection, names: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn print_relation_section(
-    conn: &Connection,
-    name: &str,
-    kind: &str,
-    args: &Args,
-) -> Result<()> {
+fn print_relation_section(conn: &Connection, name: &str, kind: &str, args: &Args) -> Result<()> {
     let title = if kind == "view" {
         format!("{} {}", name, "(view)".dimmed())
     } else {
@@ -218,11 +210,7 @@ fn print_relation_section(
     println!();
 
     if args.rows > 0 && !columns.is_empty() {
-        let sample_query = format!(
-            "SELECT * FROM {} LIMIT {}",
-            quote_ident(name),
-            args.rows
-        );
+        let sample_query = format!("SELECT * FROM {} LIMIT {}", quote_ident(name), args.rows);
         render_data_table(conn, &columns, &sample_query, Some(args.max_col_width))?;
 
         let total_rows = count_rows(conn, name)?;
@@ -247,11 +235,7 @@ fn render_single_relation(
         .optional()?;
 
     let Some(kind) = kind else {
-        return Err(format!(
-            "Table or view '{}' does not exist in database.",
-            name
-        )
-        .into());
+        return Err(format!("Table or view '{}' does not exist in database.", name).into());
     };
 
     let total_rows = count_rows(conn, name)?;
