@@ -3,6 +3,7 @@ use colored::*;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Result};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Parser, Debug)]
@@ -48,7 +49,17 @@ struct ForeignKeyInfo {
     to_col: String,
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{} {}", "Error:".red().bold(), err);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
     if args.no_color {
@@ -64,6 +75,11 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Quote an SQLite identifier (table/column name) safely for use in SQL.
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
@@ -96,7 +112,7 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     let mut max_name_len = 0;
 
     for table in &tables {
-        let count_query = format!("SELECT COUNT(*) FROM \"{}\"", table);
+        let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table));
         let count: usize = conn.query_row(&count_query, [], |r| r.get(0))?;
         table_counts.push((table, count));
         max_name_len = max_name_len.max(unicode_width(table));
@@ -124,7 +140,11 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
         println!();
 
         if args.rows > 0 && !columns.is_empty() {
-            let sample_query = format!("SELECT * FROM \"{}\" LIMIT {}", table, args.rows);
+            let sample_query = format!(
+                "SELECT * FROM {} LIMIT {}",
+                quote_ident(table),
+                args.rows
+            );
             render_data_table(conn, &columns, &sample_query, Some(args.max_col_width))?;
 
             let total_rows = table_counts
@@ -141,8 +161,7 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     Ok(())
 }
 
-fn render_single_table(conn: &Connection, table_name: &str) -> Result<()> {
-    // Verify table existence
+fn render_single_table(conn: &Connection, table_name: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1);",
         [table_name],
@@ -150,14 +169,13 @@ fn render_single_table(conn: &Connection, table_name: &str) -> Result<()> {
     )?;
 
     if !exists {
-        eprintln!(
-            "{}",
-            format!("Error: Table '{}' does not exist in database.", table_name).red()
-        );
-        std::process::exit(1);
+        return Err(format!(
+            "Table '{}' does not exist in database.",
+            table_name
+        ).into());
     }
 
-    let count_query = format!("SELECT COUNT(*) FROM \"{}\"", table_name);
+    let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table_name));
     let total_rows: usize = conn.query_row(&count_query, [], |r| r.get(0))?;
 
     println!(
@@ -177,8 +195,7 @@ fn render_single_table(conn: &Connection, table_name: &str) -> Result<()> {
     println!("\n{}", "Data".bold());
     println!("{}", "─".repeat(40).dimmed());
 
-    let full_query = format!("SELECT * FROM \"{}\"", table_name);
-    // Passing max_col_width = None prints full un-truncated cell contents
+    let full_query = format!("SELECT * FROM {}", quote_ident(table_name));
     render_data_table(conn, &columns, &full_query, None)?;
 
     println!();
@@ -261,18 +278,15 @@ fn render_data_table(
         }
     }
 
-    // Header
     let mut header_str = String::from("  ");
     for (i, col) in columns.iter().enumerate() {
         header_str.push_str(&format!("{:<w$}  ", col.name.bold(), w = widths[i]));
     }
     println!("{}", header_str);
 
-    // Divider
     let total_width: usize = widths.iter().sum::<usize>() + (widths.len() * 2);
     println!("  {}", "─".repeat(total_width).dimmed());
 
-    // Rows
     for row in &raw_rows {
         let mut row_str = String::from("  ");
         for (i, cell) in row.iter().enumerate() {
@@ -289,7 +303,7 @@ fn render_data_table(
 }
 
 fn fetch_columns(conn: &Connection, table: &str) -> Result<Vec<ColumnInfo>> {
-    let schema_query = format!("PRAGMA table_info(\"{}\")", table);
+    let schema_query = format!("PRAGMA table_info({})", quote_ident(table));
     let mut schema_stmt = conn.prepare(&schema_query)?;
     let columns = schema_stmt
         .query_map([], |row| {
@@ -305,7 +319,7 @@ fn fetch_columns(conn: &Connection, table: &str) -> Result<Vec<ColumnInfo>> {
 }
 
 fn fetch_foreign_keys(conn: &Connection, table: &str) -> Result<Vec<ForeignKeyInfo>> {
-    let fk_query = format!("PRAGMA foreign_key_list(\"{}\")", table);
+    let fk_query = format!("PRAGMA foreign_key_list({})", quote_ident(table));
     let mut fk_stmt = conn.prepare(&fk_query)?;
     let fks = fk_stmt
         .query_map([], |row| {
@@ -362,4 +376,29 @@ fn format_number(n: usize) -> String {
         result.push(ch);
     }
     format!("{} rows", result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_ident_escapes_embedded_quotes() {
+        assert_eq!(quote_ident("users"), "\"users\"");
+        assert_eq!(quote_ident("weird\"name"), "\"weird\"\"name\"");
+    }
+
+    #[test]
+    fn format_number_groups_thousands() {
+        assert_eq!(format_number(0), "0 rows");
+        assert_eq!(format_number(999), "999 rows");
+        assert_eq!(format_number(1_000), "1,000 rows");
+        assert_eq!(format_number(1_234_567), "1,234,567 rows");
+    }
+
+    #[test]
+    fn truncate_str_respects_unicode_width() {
+        assert_eq!(truncate_str("hello", 10), "hello");
+        assert_eq!(truncate_str("hello world", 5), "hell…");
+    }
 }

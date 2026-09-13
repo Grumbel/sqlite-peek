@@ -1,21 +1,23 @@
 # TODO / Handoff
 
 ## Tip
-- Bundle: (see artifacts for latest `sqlite-peek-NNN-*.bundle`)
-- Base: upstream `master` @ `3eeb2a3` (Initial checkin)
+- Bundle: `sqlite-peek-002-quote-ident-and-exitcode.bundle` (see artifacts)
+- Stacks on: `sqlite-peek-001-fix-build-and-cleanup.bundle` / commit `99eea0d`
 
-## Done this session
-- Fixed compile errors that blocked Nix build (`E0597`, `E0603`):
-  - Import `ValueRef` from `rusqlite::types` (private at crate root in 0.31).
-  - Bind `query_map(...).collect()` results to locals in `fetch_columns` / `fetch_foreign_keys` so the statement outlives the mapped rows temporary.
-- Cleanup:
-  - Propagate SQLite errors instead of swallowing them (`filter_map(|r| r.ok())` → `collect::<Result<...>>()`).
-  - Drop unused `ColumnInfo.cid`; treat PRAGMA notnull/pk as bool via `i64 != 0`.
-  - Remove unused `table` param from `render_data_table`.
-  - Clippy: use `is_multiple_of(3)` in `format_number`.
-- Verified with a small sample DB (overview + single-table view).
+## Done
+### 001 — fix build
+- Fixed `E0597` / `E0603` (ValueRef import + statement lifetime).
+- Propagate query errors; drop unused `cid`; bool pragma flags; clippy `is_multiple_of`.
+
+### 002 — harden identifiers and CLI exit path
+- `quote_ident()` for safe double-quoted identifiers (escapes embedded `"`).
+- All dynamic SQL (COUNT, SELECT, PRAGMA) goes through `quote_ident`.
+- `main` returns `ExitCode`; user-facing errors print once as `Error: …` (no `process::exit` inside render).
+- Missing table message is clean (no rusqlite variant misuse).
+- Unit tests for `quote_ident`, `format_number`, `truncate_str`.
+- Verified with a table name containing `"`.
 
 ## Open / optional
-- Consider upgrading `rusqlite` when convenient (API is stable for our use).
-- Identifier quoting via `format!("... \"{}\" ...")` is intentional; still fragile if names contain quotes — could use a safer quote helper later.
-- Nix flake still builds against `bundled` rusqlite + system sqlite in `buildInputs`; fine as-is.
+- Upgrade `rusqlite` when convenient.
+- ANSI-aware column alignment (colored strings inflate format width).
+- Nix not available in this agent environment; flake was not re-validated here.
