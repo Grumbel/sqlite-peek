@@ -6,7 +6,7 @@ A fast, visually clean SQLite overview CLI tool written in Rust.
 - **Database Overview:** Summary of user tables with row counts and sample previews.
 - **Single-Table View:** Pass a table name as a positional argument to inspect all rows untruncated along with full schema metadata.
 - **Schema Details:** Primary keys (`PK`), Foreign keys (`→ table.column`), and `NOT NULL` flags.
-- **Visual Polish:** Smart Unicode width calculation, ANSI colors, and cell truncation using `…`.
+- **Visual Polish:** Unicode-aware width, ANSI colors (with correct column alignment), and cell truncation using `…`.
 
 ## Usage
 ```
@@ -23,13 +23,19 @@ sqlite-peek foo.db users
 
 # Customize preview row count and cell truncation width
 sqlite-peek foo.db -r 5 -m 30
+
+# Disable colors (also useful when piping)
+sqlite-peek foo.db --no-color
 ```
 
-## Nix Setup
+## Build
 ```bash
-# Run directly with Nix
-nix run . -- foo.db
+cargo build --release
+```
 
-# Build with Nix
+## Nix
+```bash
+nix run . -- foo.db
 nix build
+nix develop   # cargo, rustc, clippy, sqlite CLI, …
 ```

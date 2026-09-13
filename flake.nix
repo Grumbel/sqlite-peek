@@ -21,8 +21,14 @@
             lockFile = ./Cargo.lock;
           };
 
+          # rusqlite uses the "bundled" feature (compiles SQLite from source).
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ pkgs.sqlite ];
+
+          meta = with pkgs.lib; {
+            description = "Quick SQLite overview CLI tool";
+            homepage = "https://github.com/Grumbel/sqlite-peek";
+            mainProgram = "sqlite-peek";
+          };
         };
 
         apps.default = flake-utils.lib.mkApp {
@@ -30,11 +36,12 @@
         };
 
         devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
+          packages = with pkgs; [
             cargo
             rustc
             rustfmt
             clippy
+            rust-analyzer
             sqlite
             pkg-config
           ];

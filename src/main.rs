@@ -127,7 +127,7 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
 
     for table in &tables {
         let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table));
-        let count: usize = conn.query_row(&count_query, [], |r| r.get(0))?;
+        let count: usize = conn.query_row(&count_query, [], |r| r.get::<_, i64>(0)).map(|n| n as usize)?;
         table_counts.push((table, count));
         max_name_len = max_name_len.max(unicode_width(table));
     }
@@ -189,7 +189,7 @@ fn render_single_table(
     }
 
     let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table_name));
-    let total_rows: usize = conn.query_row(&count_query, [], |r| r.get(0))?;
+    let total_rows: usize = conn.query_row(&count_query, [], |r| r.get::<_, i64>(0)).map(|n| n as usize)?;
 
     println!(
         "\n{} {}  {}",
