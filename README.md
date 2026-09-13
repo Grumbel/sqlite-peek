@@ -3,14 +3,14 @@
 A fast, visually clean SQLite overview CLI tool written in Rust.
 
 ## Features
-- **Database Overview:** Summary of user tables with row counts and sample previews.
-- **Single-Table View:** Pass a table name as a positional argument to inspect all rows untruncated along with full schema metadata.
-- **Schema Details:** Primary keys (`PK`), Foreign keys (`→ table.column`), and `NOT NULL` flags.
-- **Visual Polish:** Unicode-aware width, ANSI colors (with correct column alignment), and cell truncation using `…`.
+- **Database Overview:** User tables and views with row counts and sample previews.
+- **Single Relation View:** Pass a table or view name to inspect all rows (untruncated) plus schema metadata.
+- **Schema Details:** Primary keys (`PK`), foreign keys (`→ table.column`), `NOT NULL`, and indexes (including `UNIQUE`).
+- **Visual Polish:** Unicode-aware width, ANSI colors with correct column alignment, cell truncation using `…`.
 
 ## Usage
 ```
-sqlite-peek <DB_PATH> [TABLE_NAME] [OPTIONS]
+sqlite-peek <DB_PATH> [TABLE_OR_VIEW] [OPTIONS]
 ```
 
 ### Examples
@@ -18,8 +18,9 @@ sqlite-peek <DB_PATH> [TABLE_NAME] [OPTIONS]
 # General database overview with truncated previews
 sqlite-peek foo.db
 
-# Inspect a specific table in full without truncation
+# Inspect a specific table or view in full without truncation
 sqlite-peek foo.db users
+sqlite-peek foo.db active_users
 
 # Customize preview row count and cell truncation width
 sqlite-peek foo.db -r 5 -m 30

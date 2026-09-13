@@ -19,11 +19,11 @@ struct Args {
     #[arg(required = true)]
     db_path: PathBuf,
 
-    /// Optional target table to view in full
+    /// Optional target table or view to inspect in full
     #[arg()]
     table_name: Option<String>,
 
-    /// Max sample rows per table in overview mode
+    /// Max sample rows per table/view in overview mode
     #[arg(short, long, default_value_t = 3)]
     rows: usize,
 
@@ -49,6 +49,12 @@ struct ForeignKeyInfo {
     to_col: String,
 }
 
+struct IndexInfo {
+    name: String,
+    unique: bool,
+    columns: Vec<String>,
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -68,8 +74,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     let conn = Connection::open(&args.db_path)?;
 
-    if let Some(target_table) = &args.table_name {
-        render_single_table(&conn, target_table)?;
+    if let Some(target) = &args.table_name {
+        render_single_relation(&conn, target)?;
     } else {
         render_database_overview(&conn, &args)?;
     }
@@ -96,6 +102,24 @@ fn pad_right(s: &str, width: usize) -> String {
     }
 }
 
+fn list_master_names(conn: &Connection, object_type: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master
+         WHERE type = ?1 AND name NOT LIKE 'sqlite_%'
+         ORDER BY name ASC;",
+    )?;
+    let names = stmt
+        .query_map([object_type], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
+}
+
+fn count_rows(conn: &Connection, name: &str) -> Result<usize> {
+    let q = format!("SELECT COUNT(*) FROM {}", quote_ident(name));
+    conn.query_row(&q, [], |r| r.get::<_, i64>(0))
+        .map(|n| n as usize)
+}
+
 fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     println!(
         "\n{} {}\n",
@@ -103,112 +127,164 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
         args.db_path.display().to_string().cyan()
     );
 
-    let mut stmt = conn.prepare(
-        "SELECT name FROM sqlite_master
-         WHERE type='table' AND name NOT LIKE 'sqlite_%'
-         ORDER BY name ASC;",
-    )?;
+    let tables = list_master_names(conn, "table")?;
+    let views = list_master_names(conn, "view")?;
 
-    let tables: Vec<String> = stmt
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    if tables.is_empty() {
-        println!("{}", "No user tables found in database.".yellow());
+    if tables.is_empty() && views.is_empty() {
+        println!(
+            "{}",
+            "No user tables or views found in database.".yellow()
+        );
         return Ok(());
     }
 
-    // --- Tables Overview ---
-    println!("{}", "Tables".bold());
-    println!("{}", "─".repeat(40).dimmed());
-
-    let mut table_counts: Vec<(&String, usize)> = Vec::new();
-    let mut max_name_len = 0;
-
-    for table in &tables {
-        let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table));
-        let count: usize = conn.query_row(&count_query, [], |r| r.get::<_, i64>(0)).map(|n| n as usize)?;
-        table_counts.push((table, count));
-        max_name_len = max_name_len.max(unicode_width(table));
+    if !tables.is_empty() {
+        println!("{}", "Tables".bold());
+        println!("{}", "─".repeat(40).dimmed());
+        print_name_counts(conn, &tables)?;
+        println!();
     }
 
-    for (table, count) in &table_counts {
-        let formatted_count = format_number(*count);
-        println!(
-            "{}  {}",
-            pad_right(table, max_name_len).bold().blue(),
-            formatted_count.yellow()
-        );
+    if !views.is_empty() {
+        println!("{}", "Views".bold());
+        println!("{}", "─".repeat(40).dimmed());
+        print_name_counts(conn, &views)?;
+        println!();
     }
-    println!();
 
-    // --- Schemas & Sample Previews ---
     for table in &tables {
-        println!("{}", table.bold().underline());
+        print_relation_section(conn, table, "table", args)?;
+    }
 
-        let columns = fetch_columns(conn, table)?;
-        let fks = fetch_foreign_keys(conn, table)?;
-
-        print_schema_details(&columns, &fks);
-        println!();
-
-        if args.rows > 0 && !columns.is_empty() {
-            let sample_query = format!(
-                "SELECT * FROM {} LIMIT {}",
-                quote_ident(table),
-                args.rows
-            );
-            render_data_table(conn, &columns, &sample_query, Some(args.max_col_width))?;
-
-            let total_rows = table_counts
-                .iter()
-                .find(|(t, _)| *t == table)
-                .map_or(0, |(_, c)| *c);
-            if total_rows > args.rows {
-                println!("  {}", "…".dimmed());
-            }
-        }
-        println!();
+    for view in &views {
+        print_relation_section(conn, view, "view", args)?;
     }
 
     Ok(())
 }
 
-fn render_single_table(
-    conn: &Connection,
-    table_name: &str,
-) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1);",
-        [table_name],
-        |r| r.get(0),
-    )?;
+fn print_name_counts(conn: &Connection, names: &[String]) -> Result<()> {
+    let mut counts: Vec<(&String, usize)> = Vec::with_capacity(names.len());
+    let mut max_name_len = 0usize;
 
-    if !exists {
-        return Err(format!("Table '{}' does not exist in database.", table_name).into());
+    for name in names {
+        let count = count_rows(conn, name)?;
+        counts.push((name, count));
+        max_name_len = max_name_len.max(unicode_width(name));
     }
 
-    let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table_name));
-    let total_rows: usize = conn.query_row(&count_query, [], |r| r.get::<_, i64>(0)).map(|n| n as usize)?;
+    for (name, count) in &counts {
+        println!(
+            "{}  {}",
+            pad_right(name, max_name_len).bold().blue(),
+            format_number(*count).yellow()
+        );
+    }
+    Ok(())
+}
+
+fn print_relation_section(
+    conn: &Connection,
+    name: &str,
+    kind: &str,
+    args: &Args,
+) -> Result<()> {
+    let title = if kind == "view" {
+        format!("{} {}", name, "(view)".dimmed())
+    } else {
+        name.to_string()
+    };
+    println!("{}", title.bold().underline());
+
+    let columns = fetch_columns(conn, name)?;
+    let fks = if kind == "table" {
+        fetch_foreign_keys(conn, name)?
+    } else {
+        Vec::new()
+    };
+    let indexes = if kind == "table" {
+        fetch_indexes(conn, name)?
+    } else {
+        Vec::new()
+    };
+
+    print_schema_details(&columns, &fks);
+    if !indexes.is_empty() {
+        print_indexes(&indexes);
+    }
+    println!();
+
+    if args.rows > 0 && !columns.is_empty() {
+        let sample_query = format!(
+            "SELECT * FROM {} LIMIT {}",
+            quote_ident(name),
+            args.rows
+        );
+        render_data_table(conn, &columns, &sample_query, Some(args.max_col_width))?;
+
+        let total_rows = count_rows(conn, name)?;
+        if total_rows > args.rows {
+            println!("  {}", "…".dimmed());
+        }
+    }
+    println!();
+    Ok(())
+}
+
+fn render_single_relation(
+    conn: &Connection,
+    name: &str,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT type FROM sqlite_master WHERE name = ?1 AND type IN ('table', 'view');",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    let Some(kind) = kind else {
+        return Err(format!(
+            "Table or view '{}' does not exist in database.",
+            name
+        )
+        .into());
+    };
+
+    let total_rows = count_rows(conn, name)?;
+    let kind_label = if kind == "view" { "View:" } else { "Table:" };
 
     println!(
         "\n{} {}  {}",
-        "Table:".bold(),
-        table_name.bold().blue().underline(),
+        kind_label.bold(),
+        name.bold().blue().underline(),
         format_number(total_rows).yellow()
     );
 
-    let columns = fetch_columns(conn, table_name)?;
-    let fks = fetch_foreign_keys(conn, table_name)?;
+    let columns = fetch_columns(conn, name)?;
+    let fks = if kind == "table" {
+        fetch_foreign_keys(conn, name)?
+    } else {
+        Vec::new()
+    };
+    let indexes = if kind == "table" {
+        fetch_indexes(conn, name)?
+    } else {
+        Vec::new()
+    };
 
     println!("\n{}", "Schema".bold());
     println!("{}", "─".repeat(40).dimmed());
     print_schema_details(&columns, &fks);
+    if !indexes.is_empty() {
+        println!();
+        print_indexes(&indexes);
+    }
 
     println!("\n{}", "Data".bold());
     println!("{}", "─".repeat(40).dimmed());
 
-    let full_query = format!("SELECT * FROM {}", quote_ident(table_name));
+    let full_query = format!("SELECT * FROM {}", quote_ident(name));
     render_data_table(conn, &columns, &full_query, None)?;
 
     println!();
@@ -216,6 +292,11 @@ fn render_single_table(
 }
 
 fn print_schema_details(columns: &[ColumnInfo], fks: &[ForeignKeyInfo]) {
+    if columns.is_empty() {
+        println!("  {}", "(no columns)".italic().dimmed());
+        return;
+    }
+
     let max_col_name_len = columns
         .iter()
         .map(|c| unicode_width(&c.name))
@@ -254,6 +335,24 @@ fn print_schema_details(columns: &[ColumnInfo], fks: &[ForeignKeyInfo]) {
     }
 }
 
+fn print_indexes(indexes: &[IndexInfo]) {
+    println!("  {}", "Indexes".bold().dimmed());
+    for idx in indexes {
+        let uniq = if idx.unique {
+            " UNIQUE".yellow().to_string()
+        } else {
+            String::new()
+        };
+        let cols = idx.columns.join(", ");
+        println!(
+            "    {}{}  ({})",
+            idx.name.bright_black(),
+            uniq,
+            cols.dimmed()
+        );
+    }
+}
+
 fn render_data_table(
     conn: &Connection,
     columns: &[ColumnInfo],
@@ -278,7 +377,6 @@ fn render_data_table(
         return Ok(());
     }
 
-    // Display cells (possibly truncated) so width calculation matches what we print.
     let display_rows: Vec<Vec<String>> = raw_rows
         .iter()
         .map(|row| {
@@ -298,7 +396,6 @@ fn render_data_table(
         }
     }
 
-    // Header — pad plain text, then colorize
     let mut header_str = String::from("  ");
     for (i, col) in columns.iter().enumerate() {
         header_str.push_str(&format!("{}  ", pad_right(&col.name, widths[i]).bold()));
@@ -311,10 +408,6 @@ fn render_data_table(
     for row in &display_rows {
         let mut row_str = String::from("  ");
         for (i, cell) in row.iter().enumerate() {
-            // NULL was already dimmed in format_sqlite_val; pad on the plain
-            // visible content. For colored NULL, strip isn't needed because we
-            // pad before color only for header; data cells: NULL includes ANSI.
-            // Pad based on visible width of the cell as stored.
             row_str.push_str(&format!("{}  ", pad_cell(cell, widths[i])));
         }
         println!("{}", row_str);
@@ -340,7 +433,6 @@ fn strip_ansi(s: &str) -> String {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
-            // ESC ... take until letter that ends CSI (or just skip ESC+[ ... letter)
             if chars.peek() == Some(&'[') {
                 chars.next();
                 for c2 in chars.by_ref() {
@@ -387,6 +479,34 @@ fn fetch_foreign_keys(conn: &Connection, table: &str) -> Result<Vec<ForeignKeyIn
     Ok(fks)
 }
 
+fn fetch_indexes(conn: &Connection, table: &str) -> Result<Vec<IndexInfo>> {
+    let list_query = format!("PRAGMA index_list({})", quote_ident(table));
+    let mut list_stmt = conn.prepare(&list_query)?;
+    let raw: Vec<(String, bool)> = list_stmt
+        .query_map([], |row| {
+            // seq, name, unique, origin, partial
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut indexes = Vec::with_capacity(raw.len());
+    for (name, unique) in raw {
+        // Skip auto-indexes from PRIMARY KEY / UNIQUE constraints if desired?
+        // Keep them — they are useful schema info. SQLite names them sqlite_autoindex_*.
+        let info_query = format!("PRAGMA index_info({})", quote_ident(&name));
+        let mut info_stmt = conn.prepare(&info_query)?;
+        let columns: Vec<String> = info_stmt
+            .query_map([], |row| row.get::<_, String>(2))?
+            .collect::<Result<Vec<_>, _>>()?;
+        indexes.push(IndexInfo {
+            name,
+            unique,
+            columns,
+        });
+    }
+    Ok(indexes)
+}
+
 fn format_sqlite_val(val: ValueRef<'_>) -> String {
     match val {
         ValueRef::Null => "NULL".dimmed().to_string(),
@@ -430,6 +550,21 @@ fn format_number(n: usize) -> String {
         result.push(ch);
     }
     format!("{} rows", result)
+}
+
+/// Optional query helper (rusqlite has OptionalExtension via trait in newer versions).
+trait OptionalExt<T> {
+    fn optional(self) -> Result<Option<T>>;
+}
+
+impl<T> OptionalExt<T> for Result<T> {
+    fn optional(self) -> Result<Option<T>> {
+        match self {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 #[cfg(test)]
