@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
 {
   description = "sqlite-peek - A fast SQLite overview CLI tool written in Rust";
 
@@ -27,6 +29,7 @@
           meta = with pkgs.lib; {
             description = "Quick SQLite overview CLI tool";
             homepage = "https://github.com/Grumbel/sqlite-peek";
+            license = licenses.gpl3Plus;
             mainProgram = "sqlite-peek";
           };
         };

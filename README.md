@@ -40,3 +40,6 @@ nix run . -- foo.db
 nix build
 nix develop   # cargo, rustc, clippy, sqlite CLI, …
 ```
+
+## License
+[GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt) — see [REUSE](https://reuse.software/) SPDX headers on source files.
