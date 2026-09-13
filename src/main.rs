@@ -82,6 +82,20 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Pad `s` on the right to at least `width` visible columns (Unicode width).
+/// Color/ANSI must be applied *after* padding so alignment stays correct.
+fn pad_right(s: &str, width: usize) -> String {
+    let w = unicode_width(s);
+    if w >= width {
+        s.to_string()
+    } else {
+        let mut out = String::with_capacity(s.len() + (width - w));
+        out.push_str(s);
+        out.push_str(&" ".repeat(width - w));
+        out
+    }
+}
+
 fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     println!(
         "\n{} {}\n",
@@ -121,10 +135,9 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     for (table, count) in &table_counts {
         let formatted_count = format_number(*count);
         println!(
-            "{:<width$}  {}",
-            table.bold().blue(),
-            formatted_count.yellow(),
-            width = max_name_len
+            "{}  {}",
+            pad_right(table, max_name_len).bold().blue(),
+            formatted_count.yellow()
         );
     }
     println!();
@@ -161,7 +174,10 @@ fn render_database_overview(conn: &Connection, args: &Args) -> Result<()> {
     Ok(())
 }
 
-fn render_single_table(conn: &Connection, table_name: &str) -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn render_single_table(
+    conn: &Connection,
+    table_name: &str,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1);",
         [table_name],
@@ -169,10 +185,7 @@ fn render_single_table(conn: &Connection, table_name: &str) -> std::result::Resu
     )?;
 
     if !exists {
-        return Err(format!(
-            "Table '{}' does not exist in database.",
-            table_name
-        ).into());
+        return Err(format!("Table '{}' does not exist in database.", table_name).into());
     }
 
     let count_query = format!("SELECT COUNT(*) FROM {}", quote_ident(table_name));
@@ -211,7 +224,7 @@ fn print_schema_details(columns: &[ColumnInfo], fks: &[ForeignKeyInfo]) {
 
     let max_type_len = columns
         .iter()
-        .map(|c| unicode_width(&c.data_type))
+        .map(|c| unicode_width(&c.data_type.to_uppercase()))
         .max()
         .unwrap_or(10);
 
@@ -231,13 +244,12 @@ fn print_schema_details(columns: &[ColumnInfo], fks: &[ForeignKeyInfo]) {
             meta.push_str(&format!("  {}", "NOT NULL".dimmed()));
         }
 
+        let type_upper = col.data_type.to_uppercase();
         println!(
-            "  {:<col_w$}  {:<type_w$}{}",
-            col.name.green(),
-            col.data_type.to_uppercase().cyan(),
-            meta,
-            col_w = max_col_name_len,
-            type_w = max_type_len
+            "  {}  {}{}",
+            pad_right(&col.name, max_col_name_len).green(),
+            pad_right(&type_upper, max_type_len).cyan(),
+            meta
         );
     }
 }
@@ -266,40 +278,82 @@ fn render_data_table(
         return Ok(());
     }
 
-    let mut widths: Vec<usize> = columns.iter().map(|c| unicode_width(&c.name)).collect();
+    // Display cells (possibly truncated) so width calculation matches what we print.
+    let display_rows: Vec<Vec<String>> = raw_rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| match max_col_width {
+                    Some(max_w) => truncate_str(cell, max_w),
+                    None => cell.clone(),
+                })
+                .collect()
+        })
+        .collect();
 
-    for row in &raw_rows {
+    let mut widths: Vec<usize> = columns.iter().map(|c| unicode_width(&c.name)).collect();
+    for row in &display_rows {
         for (i, cell) in row.iter().enumerate() {
-            let cell_str = match max_col_width {
-                Some(max_w) => truncate_str(cell, max_w),
-                None => cell.clone(),
-            };
-            widths[i] = widths[i].max(unicode_width(&cell_str));
+            widths[i] = widths[i].max(unicode_width(cell));
         }
     }
 
+    // Header — pad plain text, then colorize
     let mut header_str = String::from("  ");
     for (i, col) in columns.iter().enumerate() {
-        header_str.push_str(&format!("{:<w$}  ", col.name.bold(), w = widths[i]));
+        header_str.push_str(&format!("{}  ", pad_right(&col.name, widths[i]).bold()));
     }
     println!("{}", header_str);
 
     let total_width: usize = widths.iter().sum::<usize>() + (widths.len() * 2);
     println!("  {}", "─".repeat(total_width).dimmed());
 
-    for row in &raw_rows {
+    for row in &display_rows {
         let mut row_str = String::from("  ");
         for (i, cell) in row.iter().enumerate() {
-            let formatted_cell = match max_col_width {
-                Some(max_w) => truncate_str(cell, max_w),
-                None => cell.clone(),
-            };
-            row_str.push_str(&format!("{:<w$}  ", formatted_cell, w = widths[i]));
+            // NULL was already dimmed in format_sqlite_val; pad on the plain
+            // visible content. For colored NULL, strip isn't needed because we
+            // pad before color only for header; data cells: NULL includes ANSI.
+            // Pad based on visible width of the cell as stored.
+            row_str.push_str(&format!("{}  ", pad_cell(cell, widths[i])));
         }
         println!("{}", row_str);
     }
 
     Ok(())
+}
+
+/// Pad a cell that may already contain ANSI color codes (e.g. dimmed NULL).
+fn pad_cell(cell: &str, width: usize) -> String {
+    let visible = strip_ansi(cell);
+    let w = unicode_width(&visible);
+    if w >= width {
+        cell.to_string()
+    } else {
+        format!("{}{}", cell, " ".repeat(width - w))
+    }
+}
+
+/// Remove ANSI CSI sequences so width is measured on visible text only.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // ESC ... take until letter that ends CSI (or just skip ESC+[ ... letter)
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn fetch_columns(conn: &Connection, table: &str) -> Result<Vec<ColumnInfo>> {
@@ -400,5 +454,26 @@ mod tests {
     fn truncate_str_respects_unicode_width() {
         assert_eq!(truncate_str("hello", 10), "hello");
         assert_eq!(truncate_str("hello world", 5), "hell…");
+    }
+
+    #[test]
+    fn pad_right_uses_visible_width() {
+        assert_eq!(pad_right("ab", 5), "ab   ");
+        assert_eq!(pad_right("abcd", 3), "abcd");
+    }
+
+    #[test]
+    fn strip_ansi_removes_csi() {
+        let colored = "NULL".dimmed().to_string();
+        assert_eq!(strip_ansi(&colored), "NULL");
+        assert_eq!(unicode_width(&strip_ansi(&colored)), 4);
+    }
+
+    #[test]
+    fn pad_cell_ignores_ansi_in_width() {
+        let colored = "NULL".dimmed().to_string();
+        let padded = pad_cell(&colored, 6);
+        assert_eq!(strip_ansi(&padded), "NULL  ");
+        assert!(padded.contains("NULL"));
     }
 }

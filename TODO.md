@@ -1,8 +1,8 @@
 # TODO / Handoff
 
 ## Tip
-- Bundle: `sqlite-peek-002-quote-ident-and-exitcode.bundle` (see artifacts)
-- Stacks on: `sqlite-peek-001-fix-build-and-cleanup.bundle` / commit `99eea0d`
+- Bundle: `sqlite-peek-003-ansi-aware-alignment.bundle` (see artifacts)
+- Full stack from upstream `3eeb2a3` through this tip
 
 ## Done
 ### 001 — fix build
@@ -11,13 +11,18 @@
 
 ### 002 — harden identifiers and CLI exit path
 - `quote_ident()` for safe double-quoted identifiers (escapes embedded `"`).
-- All dynamic SQL (COUNT, SELECT, PRAGMA) goes through `quote_ident`.
-- `main` returns `ExitCode`; user-facing errors print once as `Error: …` (no `process::exit` inside render).
-- Missing table message is clean (no rusqlite variant misuse).
-- Unit tests for `quote_ident`, `format_number`, `truncate_str`.
-- Verified with a table name containing `"`.
+- All dynamic SQL goes through `quote_ident`.
+- `main` returns `ExitCode`; clean user-facing `Error:` lines.
+- Unit tests for quoting, number formatting, truncation.
+
+### 003 — ANSI-aware column alignment
+- `pad_right` / `pad_cell` / `strip_ansi` so colored output aligns on visible width.
+- Pad plain text first, then apply color (headers, schema, table list).
+- Data cells that already include ANSI (dimmed NULL) use `pad_cell`.
+- Schema type width uses uppercased type string for consistency.
+- Display rows computed once (truncate then measure) to avoid double work.
+- Tests for padding and ANSI stripping.
 
 ## Open / optional
 - Upgrade `rusqlite` when convenient.
-- ANSI-aware column alignment (colored strings inflate format width).
-- Nix not available in this agent environment; flake was not re-validated here.
+- Nix flake re-check (nix not available in this agent environment).
