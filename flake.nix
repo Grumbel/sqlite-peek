@@ -22,8 +22,9 @@
             lockFile = ./Cargo.lock;
           };
 
-          # rusqlite uses the "bundled" feature (compiles SQLite from source).
+          # nixpkgs configures libsqlite3-sys to use pkg-config.
           nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = [ pkgs.sqlite ];
         };
       in
       {
